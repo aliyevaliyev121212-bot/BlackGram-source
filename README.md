@@ -1,5 +1,7 @@
 ## Telegram messenger for Android
 
+> **Важно:** этот репозиторий — форк исходников Telegram for Android, сохранённый для справки. Его APK не является самостоятельным BlackGram и не подключён к собственному Ktor API. Актуальный клиент BlackGram на Jetpack Compose и backend находятся в [репозитории BlackGram](https://github.com/aliyevaliyev121212-bot/BlackGram). Собирать и распространять этот Telegram-клиент как BlackGram не следует.
+
 [Telegram](https://telegram.org) is a messaging app with a focus on speed and security. It’s superfast, simple and free.
 This repo contains the official source code for [Telegram App for Android](https://play.google.com/store/apps/details?id=org.telegram.messenger).
 
