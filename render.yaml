@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: blackgram-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r server/requirements.txt
+    startCommand: uvicorn app.main:app --app-dir server --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: DATABASE_URL
+        sync: false
+      - key: SERVER_SECRET
+        generateValue: true
+      - key: BOT_SECRET
+        sync: false
+      - key: CODE_DELIVERY
+        value: bot
