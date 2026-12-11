@@ -14,3 +14,5 @@ BOT_SECRET = lambda: env("BOT_SECRET")                # shared with the bot proc
 
 CODE_TTL_SECONDS = 300      # 5 minutes
 CODE_MAX_ATTEMPTS = 5
+CODE_DELIVERY = lambda: env("CODE_DELIVERY", "bot")   # "bot": the bot process pulls codes; "direct": server calls Bot API
+CLAIM_LEASE_SECONDS = 30

@@ -1,5 +1,5 @@
 import os, re
-os.environ.update(DATABASE_URL="sqlite:///:memory:", SERVER_SECRET="test-secret", BOT_SECRET="bot-secret")
+os.environ.update(DATABASE_URL="sqlite:///:memory:", SERVER_SECRET="test-secret", BOT_SECRET="bot-secret", CODE_DELIVERY="direct")
 import pytest
 from fastapi.testclient import TestClient
 from app import main
@@ -92,3 +92,26 @@ def test_auth_required_and_isolation(c):
     ha, hx = login(c, a, 31), login(c, x, 33)
     c.post("/v1/messages", headers=ha, json={"to": b, "text": "secret", "client_id": "z"})
     assert c.get(f"/v1/messages?with_={b}", headers=hx).json() == []   # a stranger sees nothing
+
+
+def test_outbox_delivery_mode(c, monkeypatch):
+    monkeypatch.setenv("CODE_DELIVERY", "bot")
+    n, _ = make_user(c, "A", 77)
+    H = {"X-Bot-Secret": "bot-secret"}
+    cid = c.post("/v1/auth/request-code", json={"number": n}).json()["challenge_id"]
+    assert sent == []                                            # server did not call Telegram
+    assert c.get("/internal/bot/outbox").status_code == 403
+    items = c.get("/internal/bot/outbox", headers=H).json()
+    assert len(items) == 1 and items[0]["chat_id"] == 77
+    assert c.get("/internal/bot/outbox", headers=H).json() == []  # leased, not handed out twice
+    assert c.post("/v1/auth/verify", json={"challenge_id": cid, "code": items[0]["code"]}).status_code == 200
+    assert c.post(f"/internal/bot/outbox/{items[0]['id']}/ack", headers=H).status_code == 200
+
+def test_outbox_expired_codes_are_erased(c, monkeypatch):
+    monkeypatch.setenv("CODE_DELIVERY", "bot")
+    n, _ = make_user(c, "A", 78)
+    c.post("/v1/auth/request-code", json={"number": n})
+    from datetime import timedelta
+    real = main.now
+    monkeypatch.setattr(main, "now", lambda: real() + timedelta(seconds=400))
+    assert c.get("/internal/bot/outbox", headers={"X-Bot-Secret": "bot-secret"}).json() == []

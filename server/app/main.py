@@ -6,7 +6,7 @@ from sqlalchemy import select, or_, and_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as DB
 from . import config, db
-from .db import User, Challenge, Session, Contact, Message, now
+from .db import User, Challenge, Session, Contact, Message, Outbox, now
 from .ratelimit import limiter
 from . import telegram_sender
 
@@ -70,7 +70,12 @@ def request_code(body: RequestCodeIn, request: Request, s: DB = Depends(db.get_d
                    expires_at=now() + timedelta(seconds=config.CODE_TTL_SECONDS))
     s.add(ch); s.commit()
     if user and user.tg_chat_id:
-        sender(user.tg_chat_id, code)
+        if config.CODE_DELIVERY() == "direct":
+            sender(user.tg_chat_id, code)
+        else:   # the bot process picks it up through /internal/bot/outbox
+            s.add(Outbox(chat_id=user.tg_chat_id, code=code,
+                         expires_at=now() + timedelta(seconds=config.CODE_TTL_SECONDS)))
+            s.commit()
     # same answer for unknown / unlinked numbers: no account enumeration
     return {"challenge_id": cid, "expires_in": config.CODE_TTL_SECONDS}
 
@@ -131,6 +136,35 @@ def bot_link(body: BotLinkIn, x_bot_secret: str = Header(""), s: DB = Depends(db
     user.link_token_hash = None   # one-time
     s.commit()
     return {"number": user.number}
+
+def bot_auth(x_bot_secret: str):
+    if not hmac.compare_digest(x_bot_secret, config.BOT_SECRET()):
+        raise HTTPException(403, "Forbidden")
+
+@app.get("/internal/bot/outbox")
+def bot_outbox(x_bot_secret: str = Header(""), s: DB = Depends(db.get_db)):
+    """Codes to deliver. Each returned row is leased for 30 s; it comes back if not acknowledged."""
+    bot_auth(x_bot_secret)
+    t = now()
+    for o in s.scalars(select(Outbox)).all():
+        if o.expires_at.replace(tzinfo=o.expires_at.tzinfo or t.tzinfo) <= t:
+            s.delete(o)   # expired codes are erased
+    s.commit()
+    lease = t - timedelta(seconds=config.CLAIM_LEASE_SECONDS)
+    rows = [o for o in s.scalars(select(Outbox).order_by(Outbox.id).limit(20)).all()
+            if o.claimed_at is None or o.claimed_at.replace(tzinfo=o.claimed_at.tzinfo or t.tzinfo) < lease]
+    for o in rows:
+        o.claimed_at = t
+    s.commit()
+    return [{"id": o.id, "chat_id": o.chat_id, "code": o.code} for o in rows]
+
+@app.post("/internal/bot/outbox/{item_id}/ack")
+def bot_outbox_ack(item_id: int, x_bot_secret: str = Header(""), s: DB = Depends(db.get_db)):
+    bot_auth(x_bot_secret)
+    o = s.get(Outbox, item_id)
+    if o:
+        s.delete(o); s.commit()   # the code leaves the database once delivered
+    return {"ok": True}
 
 # ---------- profile & contacts ----------
 def pub(u: User):

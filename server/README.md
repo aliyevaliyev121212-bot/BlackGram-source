@@ -18,4 +18,5 @@ Local tests: `pip install -r requirements.txt && pytest` (SQLite, Telegram mocke
 ## Known limits
 - Rate limiter is in memory (one instance); use Redis for several instances.
 - No push or websocket yet: clients poll `/v1/sync`. Group chats, media, E2E encryption not implemented.
+- Code delivery: by default the bot process pulls codes from `/internal/bot/outbox` (`CODE_DELIVERY=bot`); `CODE_DELIVERY=direct` makes the server call the Bot API itself.
 - Docker/Caddy/Postgres files are written but have not been run.
