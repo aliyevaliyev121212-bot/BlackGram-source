@@ -1,22 +1,39 @@
 # BlackGram server
 
-FastAPI + PostgreSQL. Telegram is used only to deliver one-time login codes.
+FastAPI API for BlackGram. Telegram is used only as the delivery channel for one-time login codes. Internal numbers are app identifiers, not phone lines or SIMs.
 
-## Flow
-1. `POST /v1/auth/register {display_name}` -> internal 9-digit number + `link_url` (t.me/BlackGramNumbersBot?start=...)
-2. The user opens the link; the bot calls `POST /internal/bot/link` (X-Bot-Secret) and binds the chat to the account (one-time token).
-3. `POST /v1/auth/request-code {number}` -> code sent through the bot, valid 5 min, 5 attempts, rate limited.
-4. `POST /v1/auth/verify {challenge_id, code}` -> bearer token (only its SHA-256 is stored).
-5. Messages: `POST /v1/messages`, `GET /v1/sync?after_id=` (marks delivered), `GET /v1/messages?with_=`,
-   `POST /v1/chats/{number}/read`, `GET /v1/dialogs`; profile `/v1/me`; contacts `/v1/contacts`.
+## Account and login flow
+1. The user opens the official BlackGram Numbers bot and chooses one of the free regions: `+1`, `+222`, or `+52`.
+2. The bot calls `POST /internal/bot/register` with the authenticated Telegram user ID and private chat ID. The API creates one account per Telegram identity and returns the same number on repeat starts.
+3. The user manually enters that number in BlackGram and requests a login code with `POST /v1/auth/request-code`.
+4. The bot polls `GET /internal/bot/outbox`, delivers the server-generated code to the bound Telegram chat, then acknowledges it. Codes expire after five minutes and can be used once.
+5. `POST /v1/auth/verify` returns a bearer token. Unknown numbers, incorrect/expired/used codes, and public self-registration are rejected.
 
-## Run
-    cp .env.example .env   # fill in real secrets
-    docker compose up -d --build
-Local tests: `pip install -r requirements.txt && pytest` (SQLite, Telegram mocked).
+The `+888` region is intentionally disabled and reserved for a possible future option. Do not describe these identifiers as real telephone numbers.
+
+## API routes
+- Authentication: `POST /v1/auth/request-code`, `POST /v1/auth/verify`, `POST /v1/auth/logout`.
+- Profile: `GET/PUT /v1/me`.
+- Contacts: `GET/POST /v1/contacts`.
+- Messaging: `POST /v1/messages`, `GET /v1/sync?after_id=`, `GET /v1/messages?with_=`, `POST /v1/chats/{number}/read`, `GET /v1/dialogs`.
+- Health: `GET /health`.
+- Bot-only endpoints require `X-Bot-Secret`: `POST /internal/bot/register`, `GET /internal/bot/outbox`, `POST /internal/bot/outbox/{id}/ack`.
+
+## Free hosting
+The repository root contains `render.yaml` for a free Render web service. Use a Neon Free PostgreSQL database for persistent data; do not use SQLite on Render because free service filesystems are ephemeral.
+
+1. Create a Neon project on its Free plan and copy its PostgreSQL connection string.
+2. In Render, choose **New → Blueprint** and connect this repository. Select the `rename-blackgram` branch.
+3. When prompted, set `DATABASE_URL` to the Neon connection string and `BOT_SECRET` to a long random secret. Render generates `SERVER_SECRET` automatically.
+4. Deploy the API. Confirm `https://YOUR-API.onrender.com/health` returns `{"ok":true}`.
+5. In the separate bot Render service, set `API_BASE_URL` to the API URL (without a trailing slash) and set `BOT_SECRET` to exactly the same secret used by the API. Also set `BOT_TOKEN` from BotFather. Never paste secrets into GitHub or chat.
+
+Neon Free has usage limits and its compute scales to zero after inactivity; the first database request can be slower. Render Free web services sleep after 15 minutes without inbound traffic and may take about a minute to wake. This is a free test/hobby setup, not guaranteed 24/7 production hosting.
+
+## Local development
+Install `server/requirements.txt`, set `DATABASE_URL`, `SERVER_SECRET`, and `BOT_SECRET`, then run `uvicorn app.main:app --app-dir server --reload`. Tests use in-memory SQLite and mocked Telegram delivery.
 
 ## Known limits
-- Rate limiter is in memory (one instance); use Redis for several instances.
-- No push or websocket yet: clients poll `/v1/sync`. Group chats, media, E2E encryption not implemented.
-- Code delivery: by default the bot process pulls codes from `/internal/bot/outbox` (`CODE_DELIVERY=bot`); `CODE_DELIVERY=direct` makes the server call the Bot API itself.
-- Docker/Caddy/Postgres files are written but have not been run.
+- App-side BlackGram login UI has not yet been connected to this API.
+- In-memory rate limiter is intended for a single API instance.
+- No E2E encryption, group chats, media delivery, or push notifications yet.
