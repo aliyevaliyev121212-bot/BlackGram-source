@@ -2,6 +2,9 @@ name: BlackGram APK (test)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - master
 
 concurrency:
   group: blackgram-apk-${{ github.ref }}
