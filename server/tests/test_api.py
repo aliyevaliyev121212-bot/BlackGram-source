@@ -103,7 +103,7 @@ def test_chat_flow_statuses(c):
     assert c.post("/v1/messages", headers=ha, json={"to": b, "text": "hi", "client_id": "k1"}).json()["id"] == m["id"]  # idempotent
     inc = c.get("/v1/sync?after_id=0", headers=hb).json()
     assert [x["text"] for x in inc] == ["hi"]
-    assert c.get(f"/v1/messages?with_={b}", headers=ha).json()[0]["status"] == "delivered"
+    assert c.get("/v1/messages", params={"with_": b}, headers=ha).json()[0]["status"] == "delivered"
     assert c.get("/v1/dialogs", headers=hb).json()[0]["unread"] == 1
     c.post(f"/v1/chats/{a}/read", headers=hb, json={"up_to_id": m["id"]})
     assert c.get(f"/v1/messages?with_={b}", headers=ha).json()[0]["status"] == "read"
@@ -114,7 +114,7 @@ def test_auth_required_and_isolation(c):
     a, _ = make_user(c, "A", 31); b, _ = make_user(c, "B", 32); x, _ = make_user(c, "X", 33)
     ha, hx = login(c, a, 31), login(c, x, 33)
     c.post("/v1/messages", headers=ha, json={"to": b, "text": "secret", "client_id": "z"})
-    assert c.get(f"/v1/messages?with_={b}", headers=hx).json() == []   # a stranger sees nothing
+    assert c.get("/v1/messages", params={"with_": b}, headers=hx).json() == []   # a stranger sees nothing
 
 
 def test_outbox_delivery_mode(c, monkeypatch):
