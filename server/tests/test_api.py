@@ -106,7 +106,7 @@ def test_chat_flow_statuses(c):
     assert c.get("/v1/messages", params={"with_": b}, headers=ha).json()[0]["status"] == "delivered"
     assert c.get("/v1/dialogs", headers=hb).json()[0]["unread"] == 1
     c.post(f"/v1/chats/{a}/read", headers=hb, json={"up_to_id": m["id"]})
-    assert c.get(f"/v1/messages?with_={b}", headers=ha).json()[0]["status"] == "read"
+    assert c.get("/v1/messages", params={"with_": b}, headers=ha).json()[0]["status"] == "read"
     assert c.get("/v1/dialogs", headers=hb).json()[0]["unread"] == 0
 
 def test_auth_required_and_isolation(c):
