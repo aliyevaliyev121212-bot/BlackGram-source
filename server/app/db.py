@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from sqlalchemy import (create_engine, String, Integer, BigInteger, DateTime, Boolean,
                         ForeignKey, UniqueConstraint, Index, Text)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from sqlalchemy import inspect, text
 
 def now() -> datetime:
     return datetime.now(timezone.utc)
@@ -12,11 +13,13 @@ class Base(DeclarativeBase):
 class User(Base):
     __tablename__ = "users"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    number: Mapped[str] = mapped_column(String(12), unique=True, index=True)  # internal BlackGram number, never reused
+    number: Mapped[str] = mapped_column(String(16), unique=True, index=True)  # internal BlackGram number, never reused
     display_name: Mapped[str] = mapped_column(String(64))
     bio: Mapped[str] = mapped_column(String(200), default="")
     link_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     tg_chat_id: Mapped[int | None] = mapped_column(BigInteger, unique=True, nullable=True)
+    tg_user_id: Mapped[int | None] = mapped_column(BigInteger, unique=True, nullable=True)
+    region: Mapped[str] = mapped_column(String(8), default="+1")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 class Challenge(Base):
@@ -76,6 +79,16 @@ def init(url: str):
         kw["poolclass"] = StaticPool
     _engine = create_engine(url, **kw)
     Base.metadata.create_all(_engine)
+    # Safe additive migration for existing free-tier SQLite/PostgreSQL databases.
+    cols = {c["name"] for c in inspect(_engine).get_columns("users")}
+    with _engine.begin() as conn:
+        if "tg_user_id" not in cols:
+            conn.execute(text("ALTER TABLE users ADD COLUMN tg_user_id BIGINT"))
+        if "region" not in cols:
+            conn.execute(text("ALTER TABLE users ADD COLUMN region VARCHAR(8) DEFAULT '+1'"))
+        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_users_tg_user_id ON users (tg_user_id)"))
+        if _engine.dialect.name == "postgresql":
+            conn.execute(text("ALTER TABLE users ALTER COLUMN number TYPE VARCHAR(16)"))
     _Session = sessionmaker(_engine, expire_on_commit=False)
 
 def get_db():
