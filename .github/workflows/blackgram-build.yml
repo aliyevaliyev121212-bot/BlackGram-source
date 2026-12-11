@@ -2,6 +2,8 @@ name: BlackGram APK (test)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [rename-blackgram]
 
 concurrency:
   group: blackgram-apk-${{ github.ref }}
@@ -94,8 +96,7 @@ jobs:
 
           props = Path("gradle.properties")
           c = props.read_text()
-          c = c.replace("APP_PACKAGE=org.telegram.messenger", "APP_PACKAGE=com.blackgram.messenger")
-          props.write_text(c)
+          assert "APP_PACKAGE=com.blackgram.messenger" in c, "APP_PACKAGE must be com.blackgram.messenger"
 
           p = Path("TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java")
           c = p.read_text()
@@ -109,37 +110,6 @@ jobs:
               raise SystemExit("Could not configure API_ID/API_HASH (BuildVars.java changed?)")
           p.write_text(c)
           PY
-
-      - name: Firebase placeholder (push disabled in test build)
-        shell: bash
-        run: |
-          mkdir -p TMessagesProj_App
-          cat > TMessagesProj_App/google-services.json <<'JSON'
-          {
-            "project_info": {
-              "project_number": "000000000000",
-              "project_id": "blackgram-push-disabled",
-              "storage_bucket": "blackgram-push-disabled.appspot.com"
-            },
-            "client": [
-              {
-                "client_info": {
-                  "mobilesdk_app_id": "1:000000000000:android:0000000000000000",
-                  "android_client_info": { "package_name": "com.blackgram.messenger" }
-                },
-                "api_key": [{ "current_key": "AIzaSyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }]
-              },
-              {
-                "client_info": {
-                  "mobilesdk_app_id": "1:000000000000:android:0000000000000001",
-                  "android_client_info": { "package_name": "com.blackgram.messenger.beta" }
-                },
-                "api_key": [{ "current_key": "AIzaSyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }]
-              }
-            ],
-            "configuration_version": "1"
-          }
-          JSON
 
       - name: Show build environment
         run: |
@@ -161,7 +131,7 @@ jobs:
       - name: Upload test APK
         uses: actions/upload-artifact@v4
         with:
-          name: BlackGram-test-APK
+          name: BlackGram-debug-APK
           path: TMessagesProj_App/build/outputs/apk/afat/debug/*.apk
           if-no-files-found: error
           retention-days: 7
