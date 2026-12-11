@@ -1,0 +1,107 @@
+name: BlackGram APK (test)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout source and submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          lfs: true
+          fetch-depth: 1
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build components
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Configure BlackGram identity and API
+        env:
+          API_ID: ${{ secrets.API_ID }}
+          API_HASH: ${{ secrets.API_HASH }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$API_ID"
+          test -n "$API_HASH"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          props = Path("gradle.properties")
+          content = props.read_text()
+          content = content.replace("APP_PACKAGE=org.telegram.messenger", "APP_PACKAGE=com.blackgram.messenger")
+          props.write_text(content)
+
+          build_vars = Path("TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java")
+          content = build_vars.read_text()
+          content = content.replace("public static int APP_ID = 4;", "public static int APP_ID = " + os.environ["API_ID"] + ";")
+          content = content.replace('public static String APP_HASH = "014b35b6184100b085b0d0572f9b5103";',
+                                    'public static String APP_HASH = "' + os.environ["API_HASH"] + '";')
+          content = content.replace("public static boolean SUPPORTS_PASSKEYS = true;", "public static boolean SUPPORTS_PASSKEYS = false;")
+          content = content.replace("public static boolean SUPPORTS_FPNV = true;", "public static boolean SUPPORTS_FPNV = false;")
+          if "public static int APP_ID = " + os.environ["API_ID"] + ";" not in content:
+              raise SystemExit("Could not configure API_ID")
+          if 'public static String APP_HASH = "' + os.environ["API_HASH"] + '";' not in content:
+              raise SystemExit("Could not configure API_HASH")
+          build_vars.write_text(content)
+          PY
+
+      - name: Configure Firebase placeholder (push disabled for this test build)
+        run: |
+          mkdir -p TMessagesProj
+          cat > TMessagesProj/google-services.json <<'JSON'
+          {
+            "project_info": {
+              "project_number": "000000000000",
+              "project_id": "blackgram-push-disabled",
+              "storage_bucket": "blackgram-push-disabled.appspot.com"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:000000000000:android:0000000000000000",
+                  "android_client_info": { "package_name": "com.blackgram.messenger" }
+                },
+                "api_key": [{ "current_key": "AIzaSyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }]
+              },
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:000000000000:android:0000000000000001",
+                  "android_client_info": { "package_name": "com.blackgram.messenger.beta" }
+                },
+                "api_key": [{ "current_key": "AIzaSyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }]
+              }
+            ],
+            "configuration_version": "1"
+          }
+          JSON
+
+      - name: Build test APK
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --stacktrace :TMessagesProj_App:assembleAfatDebug
+
+      - name: Upload test APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlackGram-test-APK
+          path: TMessagesProj_App/build/outputs/apk/afat/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
