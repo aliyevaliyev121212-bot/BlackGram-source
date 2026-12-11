@@ -24,7 +24,7 @@ The repository root contains `render.yaml` for a free Render web service. Use a 
 
 1. Create a Neon project on its Free plan and copy its PostgreSQL connection string.
 2. In Render, choose **New → Blueprint** and connect this repository. Select the `rename-blackgram` branch.
-3. When prompted, set `DATABASE_URL` to the Neon connection string and `BOT_SECRET` to a long random secret. Render generates `SERVER_SECRET` automatically.
+3. When prompted, set `DATABASE_URL` to the Neon connection string, `BOT_SECRET` to a long random secret, and `BOT_TOKEN` from BotFather. Render generates `SERVER_SECRET` automatically. Use this same `BOT_TOKEN` in the bot service.
 4. Deploy the API. Confirm `https://YOUR-API.onrender.com/health` returns `{"ok":true}`.
 5. In the separate bot Render service, set `API_BASE_URL` to the API URL (without a trailing slash) and set `BOT_SECRET` to exactly the same secret used by the API. Also set `BOT_TOKEN` from BotFather. Never paste secrets into GitHub or chat.
 
