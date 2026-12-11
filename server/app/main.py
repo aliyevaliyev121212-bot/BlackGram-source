@@ -161,6 +161,8 @@ def bot_register(body: BotRegisterIn, x_bot_secret: str = Header(""),
             s.rollback()
             existing = s.scalar(select(User).where(User.tg_user_id == body.tg_user_id))
             if existing:
+                if existing.tg_chat_id != body.chat_id:
+                    raise HTTPException(409, "Telegram identity already belongs to another chat")
                 return {"number": existing.number, "region": existing.region, "existing": True}
     raise HTTPException(503, "Try again")
 
