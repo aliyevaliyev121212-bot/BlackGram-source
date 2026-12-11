@@ -2,6 +2,8 @@ import hashlib, hmac, secrets, json
 from urllib.parse import parse_qsl
 from datetime import timedelta
 from fastapi import FastAPI, Depends, Header, HTTPException, Request
+from fastapi.responses import FileResponse
+from pathlib import Path
 from pydantic import BaseModel, Field
 from sqlalchemy import select, or_, and_
 from sqlalchemy.exc import IntegrityError
@@ -13,6 +15,11 @@ from . import telegram_sender
 
 app = FastAPI(title="BlackGram API", version="0.1.0")
 sender = telegram_sender.send_login_code   # replaced in tests
+
+@app.get("/miniapp")
+def miniapp_page():
+    page = Path(__file__).parent / "static" / "index.html"
+    return FileResponse(page, media_type="text/html")
 
 @app.on_event("startup")
 def _startup():
