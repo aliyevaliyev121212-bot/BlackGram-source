@@ -69,6 +69,9 @@ def miniapp_bootstrap(body: MiniAppIn, s: DB = Depends(db.get_db)):
     tg_id = int(tg["id"])
     existing = s.scalar(select(User).where(User.tg_user_id == tg_id))
     if existing:
+        if existing.region == "+1" and len(existing.number) != 12:
+            existing.number = allocate_number(s, "+1")
+            s.commit()
         return {"number": existing.number, "region": existing.region, "display_name": existing.display_name, "existing": True}
     raise HTTPException(404, "Choose a region to create your BlackGram number")
 
@@ -305,7 +308,7 @@ def list_contacts(user: User = Depends(current_user), s: DB = Depends(db.get_db)
 
 # ---------- messages ----------
 class SendIn(BaseModel):
-    to: str = Field(pattern=r"^\+(?:1|222|52)\d{9}$")
+    to: str = Field(pattern=r"^(?:\+1\d{10}|\+(?:222|52)\d{9})$")
     text: str = Field(min_length=1, max_length=4096)
     client_id: str = Field(min_length=1, max_length=64)
 
