@@ -43,7 +43,7 @@ def register(body: RegisterIn):
     raise HTTPException(403, "Register through the official BlackGram bot")
 
 class RequestCodeIn(BaseModel):
-    number: str = Field(pattern=r"^\d{9}$")
+    number: str = Field(pattern=r"^\+(?:1|222|52)\d{9}$")
 
 @app.post("/v1/auth/request-code")
 def request_code(body: RequestCodeIn, request: Request, s: DB = Depends(db.get_db)):
@@ -219,7 +219,7 @@ def get_user(number: str, user: User = Depends(current_user), s: DB = Depends(db
     return pub(by_number(s, number))
 
 class ContactIn(BaseModel):
-    number: str = Field(pattern=r"^\d{9}$")
+    number: str = Field(pattern=r"^\+(?:1|222|52)\d{9}$")
 
 @app.post("/v1/contacts")
 def add_contact(body: ContactIn, user: User = Depends(current_user), s: DB = Depends(db.get_db)):
@@ -237,7 +237,7 @@ def list_contacts(user: User = Depends(current_user), s: DB = Depends(db.get_db)
 
 # ---------- messages ----------
 class SendIn(BaseModel):
-    to: str = Field(pattern=r"^\d{9}$")
+    to: str = Field(pattern=r"^\+(?:1|222|52)\d{9}$")
     text: str = Field(min_length=1, max_length=4096)
     client_id: str = Field(min_length=1, max_length=64)
 
