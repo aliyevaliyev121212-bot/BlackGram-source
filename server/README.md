@@ -6,10 +6,10 @@ FastAPI API for BlackGram. Telegram is used only as the delivery channel for one
 1. The user opens the official BlackGram Numbers bot and chooses one of the free regions: `+1`, `+222`, or `+52`.
 2. The bot calls `POST /internal/bot/register` with the authenticated Telegram user ID and private chat ID. The API creates one account per Telegram identity and returns the same number on repeat starts.
 3. The user manually enters that number in BlackGram and requests a login code with `POST /v1/auth/request-code`.
-4. The bot polls `GET /internal/bot/outbox`, delivers the server-generated code to the bound Telegram chat, then acknowledges it. Codes expire after five minutes and can be used once.
+4. The API generates the code, sends it directly to the user's bound Telegram chat using the bot token, and stores only a keyed hash for verification. Codes expire after five minutes and can be used once.
 5. `POST /v1/auth/verify` returns a bearer token. Unknown numbers, incorrect/expired/used codes, and public self-registration are rejected.
 
-The `+888` region is intentionally disabled and reserved for a possible future option. Do not describe these identifiers as real telephone numbers.
+The `+888` region is intentionally disabled and reserved for a possible future option. Do not describe these identifiers as real telephone numbers. The API must use `CODE_DELIVERY=direct` and keep `BOT_TOKEN` only in Render environment variables.
 
 ## API routes
 - Authentication: `POST /v1/auth/request-code`, `POST /v1/auth/verify`, `POST /v1/auth/logout`.
@@ -17,7 +17,7 @@ The `+888` region is intentionally disabled and reserved for a possible future o
 - Contacts: `GET/POST /v1/contacts`.
 - Messaging: `POST /v1/messages`, `GET /v1/sync?after_id=`, `GET /v1/messages?with_=`, `POST /v1/chats/{number}/read`, `GET /v1/dialogs`.
 - Health: `GET /health`.
-- Bot-only endpoints require `X-Bot-Secret`: `POST /internal/bot/register`, `GET /internal/bot/outbox`, `POST /internal/bot/outbox/{id}/ack`.
+- Bot-only endpoint requires `X-Bot-Secret`: `POST /internal/bot/register`.
 
 ## Free hosting
 The repository root contains `render.yaml` for a free Render web service. Use a Neon Free PostgreSQL database for persistent data; do not use SQLite on Render because free service filesystems are ephemeral.
