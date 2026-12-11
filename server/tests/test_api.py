@@ -35,7 +35,7 @@ def test_regional_numbers_unique_and_login(c):
         number, _ = make_user(c, "x", 100 + i, region)
         numbers.add(number)
         assert number.startswith(region)
-        assert re.fullmatch(r"\\+(?:1|222|52)\\d{9}", number)
+        assert re.fullmatch(r"\+(?:1|222|52)\d{9}", number)
     assert len(numbers) == 4
     n, _ = make_user(c, "Ann", 111)
     h = login(c, n, 111)
