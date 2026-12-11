@@ -83,8 +83,8 @@ jobs:
 
       - name: Configure Firebase placeholder (push disabled for this test build)
         run: |
-          mkdir -p TMessagesProj
-          cat > TMessagesProj/google-services.json <<'JSON'
+          mkdir -p TMessagesProj_App
+          cat > TMessagesProj_App/google-services.json <<'JSON'
           {
             "project_info": {
               "project_number": "000000000000",
