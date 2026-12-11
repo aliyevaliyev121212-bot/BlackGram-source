@@ -41,7 +41,9 @@ jobs:
             exit 1
           fi
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
-          yes | "$SDKMANAGER" --licenses
+          set +o pipefail
+      yes | "$SDKMANAGER" --licenses
+      set -o pipefail
 
       - name: Install Android build components
         run: |
