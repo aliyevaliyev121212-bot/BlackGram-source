@@ -127,6 +127,7 @@ def bot_auth(x_bot_secret: str):
     if not hmac.compare_digest(x_bot_secret, config.BOT_SECRET()):
         raise HTTPException(403, "Forbidden")
 
+ # Supported free BlackGram regions; +888 is deliberately not issued.
 REGIONS = {"+1", "+222", "+52"}
 
 class BotRegisterIn(BaseModel):
