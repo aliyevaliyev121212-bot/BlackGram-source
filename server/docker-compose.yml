@@ -1,0 +1,22 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: blackgram
+    volumes: [dbdata:/var/lib/postgresql/data]
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:${DB_PASSWORD}@db:5432/blackgram
+      SERVER_SECRET: ${SERVER_SECRET}
+      BOT_SECRET: ${BOT_SECRET}
+      BOT_TOKEN: ${BOT_TOKEN}
+      BOT_USERNAME: BlackGramNumbersBot
+    depends_on: [db]
+  caddy:                      # automatic HTTPS (Let's Encrypt)
+    image: caddy:2
+    ports: ["80:80", "443:443"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile", "caddydata:/data"]
+    depends_on: [api]
+volumes: {dbdata: {}, caddydata: {}}

@@ -1,0 +1,267 @@
+import hashlib, hmac, secrets
+from datetime import timedelta
+from fastapi import FastAPI, Depends, Header, HTTPException, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import select, or_, and_
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session as DB
+from . import config, db
+from .db import User, Challenge, Session, Contact, Message, now
+from .ratelimit import limiter
+from . import telegram_sender
+
+app = FastAPI(title="BlackGram API", version="0.1.0")
+sender = telegram_sender.send_login_code   # replaced in tests
+
+@app.on_event("startup")
+def _startup():
+    config.SERVER_SECRET(); config.BOT_SECRET()   # fail fast if secrets are missing
+    db.init(config.DATABASE_URL())
+
+def sha(s: str) -> str:
+    return hashlib.sha256(s.encode()).hexdigest()
+
+def code_hash(challenge_id: str, code: str) -> str:
+    return hmac.new(config.SERVER_SECRET().encode(), f"{challenge_id}:{code}".encode(), "sha256").hexdigest()
+
+def ip(request: Request) -> str:
+    return request.client.host if request.client else "?"
+
+# ---------- auth ----------
+class RegisterIn(BaseModel):
+    display_name: str = Field(min_length=1, max_length=64)
+
+def allocate_number(s: DB) -> str:
+    for _ in range(50):
+        n = str(secrets.randbelow(900_000_000) + 100_000_000)   # 9 digits, random
+        if not s.scalar(select(User.id).where(User.number == n)):
+            return n
+    raise HTTPException(503, "No free number, try again")
+
+@app.post("/v1/auth/register")
+def register(body: RegisterIn, request: Request, s: DB = Depends(db.get_db)):
+    limiter.check(f"reg:{ip(request)}", 5, 3600)
+    link_token = secrets.token_urlsafe(24)
+    for _ in range(5):
+        user = User(number=allocate_number(s), display_name=body.display_name.strip(),
+                    link_token_hash=sha(link_token))
+        s.add(user)
+        try:
+            s.commit()
+            break
+        except IntegrityError:   # number taken by a concurrent request: the unique index protects us
+            s.rollback()
+    else:
+        raise HTTPException(503, "Try again")
+    return {"number": user.number,
+            "link_url": f"https://t.me/{config.BOT_USERNAME()}?start={link_token}"}
+
+class RequestCodeIn(BaseModel):
+    number: str = Field(pattern=r"^\d{9}$")
+
+@app.post("/v1/auth/request-code")
+def request_code(body: RequestCodeIn, request: Request, s: DB = Depends(db.get_db)):
+    limiter.check(f"rc-ip:{ip(request)}", 20, 600)
+    limiter.check(f"rc-num:{body.number}", 3, 600)
+    user = s.scalar(select(User).where(User.number == body.number))
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    cid = secrets.token_hex(16)
+    ch = Challenge(id=cid, user_id=user.id if user else None, code_hash=code_hash(cid, code),
+                   expires_at=now() + timedelta(seconds=config.CODE_TTL_SECONDS))
+    s.add(ch); s.commit()
+    if user and user.tg_chat_id:
+        sender(user.tg_chat_id, code)
+    # same answer for unknown / unlinked numbers: no account enumeration
+    return {"challenge_id": cid, "expires_in": config.CODE_TTL_SECONDS}
+
+class VerifyIn(BaseModel):
+    challenge_id: str = Field(min_length=32, max_length=32)
+    code: str = Field(pattern=r"^\d{6}$")
+
+@app.post("/v1/auth/verify")
+def verify(body: VerifyIn, request: Request, s: DB = Depends(db.get_db)):
+    limiter.check(f"vf-ip:{ip(request)}", 30, 600)
+    bad = HTTPException(401, "Invalid or expired code")
+    ch = s.get(Challenge, body.challenge_id)
+    if not ch or ch.used or not ch.user_id or ch.expires_at.replace(tzinfo=ch.expires_at.tzinfo or now().tzinfo) < now():
+        raise bad
+    if ch.attempts >= config.CODE_MAX_ATTEMPTS:
+        raise bad
+    ch.attempts += 1
+    ok = hmac.compare_digest(ch.code_hash, code_hash(ch.id, body.code))
+    if ok:
+        ch.used = True
+    s.commit()
+    if not ok:
+        raise bad
+    token = secrets.token_urlsafe(32)
+    s.add(Session(user_id=ch.user_id, token_hash=sha(token))); s.commit()
+    return {"token": token}
+
+@app.post("/v1/auth/logout")
+def logout(authorization: str = Header(""), s: DB = Depends(db.get_db)):
+    me = current_user(authorization, s)
+    sess = s.scalar(select(Session).where(Session.token_hash == sha(authorization[7:])))
+    sess.revoked = True; s.commit()
+    return {"ok": True}
+
+def current_user(authorization: str = Header(""), s: DB = Depends(db.get_db)) -> User:
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(401, "Not authenticated")
+    sess = s.scalar(select(Session).where(Session.token_hash == sha(authorization[7:]), Session.revoked == False))  # noqa: E712
+    if not sess:
+        raise HTTPException(401, "Not authenticated")
+    return s.get(User, sess.user_id)
+
+# ---------- bot link (called only by the bot process) ----------
+class BotLinkIn(BaseModel):
+    link_token: str
+    chat_id: int
+
+@app.post("/internal/bot/link")
+def bot_link(body: BotLinkIn, x_bot_secret: str = Header(""), s: DB = Depends(db.get_db)):
+    if not hmac.compare_digest(x_bot_secret, config.BOT_SECRET()):
+        raise HTTPException(403, "Forbidden")
+    user = s.scalar(select(User).where(User.link_token_hash == sha(body.link_token)))
+    if not user:
+        raise HTTPException(404, "Unknown or used link")
+    if s.scalar(select(User.id).where(User.tg_chat_id == body.chat_id, User.id != user.id)):
+        raise HTTPException(409, "This Telegram chat is already linked to another account")
+    user.tg_chat_id = body.chat_id
+    user.link_token_hash = None   # one-time
+    s.commit()
+    return {"number": user.number}
+
+# ---------- profile & contacts ----------
+def pub(u: User):
+    return {"number": u.number, "display_name": u.display_name, "bio": u.bio}
+
+@app.get("/v1/me")
+def me(user: User = Depends(current_user)):
+    return pub(user)
+
+class ProfileIn(BaseModel):
+    display_name: str | None = Field(None, min_length=1, max_length=64)
+    bio: str | None = Field(None, max_length=200)
+
+@app.put("/v1/me")
+def update_me(body: ProfileIn, user: User = Depends(current_user), s: DB = Depends(db.get_db)):
+    if body.display_name is not None: user.display_name = body.display_name.strip()
+    if body.bio is not None: user.bio = body.bio
+    s.add(user); s.commit()
+    return pub(user)
+
+def by_number(s: DB, number: str) -> User:
+    u = s.scalar(select(User).where(User.number == number))
+    if not u:
+        raise HTTPException(404, "User not found")
+    return u
+
+@app.get("/v1/users/{number}")
+def get_user(number: str, user: User = Depends(current_user), s: DB = Depends(db.get_db)):
+    return pub(by_number(s, number))
+
+class ContactIn(BaseModel):
+    number: str = Field(pattern=r"^\d{9}$")
+
+@app.post("/v1/contacts")
+def add_contact(body: ContactIn, user: User = Depends(current_user), s: DB = Depends(db.get_db)):
+    other = by_number(s, body.number)
+    if other.id == user.id:
+        raise HTTPException(400, "Cannot add yourself")
+    if not s.scalar(select(Contact.id).where(Contact.owner_id == user.id, Contact.contact_id == other.id)):
+        s.add(Contact(owner_id=user.id, contact_id=other.id)); s.commit()
+    return pub(other)
+
+@app.get("/v1/contacts")
+def list_contacts(user: User = Depends(current_user), s: DB = Depends(db.get_db)):
+    rows = s.scalars(select(User).join(Contact, Contact.contact_id == User.id).where(Contact.owner_id == user.id)).all()
+    return [pub(u) for u in rows]
+
+# ---------- messages ----------
+class SendIn(BaseModel):
+    to: str = Field(pattern=r"^\d{9}$")
+    text: str = Field(min_length=1, max_length=4096)
+    client_id: str = Field(min_length=1, max_length=64)
+
+def status(m: Message) -> str:
+    return "read" if m.read_at else "delivered" if m.delivered_at else "sent"
+
+def msg(m: Message, me_id: int, number_of: dict):
+    return {"id": m.id, "from": number_of[m.sender_id], "to": number_of[m.recipient_id],
+            "text": m.text, "created_at": m.created_at.isoformat(), "status": status(m),
+            "mine": m.sender_id == me_id}
+
+def numbers(s: DB, msgs):
+    ids = {m.sender_id for m in msgs} | {m.recipient_id for m in msgs}
+    return {u.id: u.number for u in s.scalars(select(User).where(User.id.in_(ids or {0})))}
+
+@app.post("/v1/messages")
+def send(body: SendIn, user: User = Depends(current_user), s: DB = Depends(db.get_db)):
+    limiter.check(f"send:{user.id}", 60, 60)
+    other = by_number(s, body.to)
+    existing = s.scalar(select(Message).where(Message.sender_id == user.id, Message.client_id == body.client_id))
+    if existing:   # retry of the same send: idempotent
+        return msg(existing, user.id, numbers(s, [existing]))
+    m = Message(sender_id=user.id, recipient_id=other.id, client_id=body.client_id, text=body.text)
+    s.add(m); s.commit()
+    return msg(m, user.id, numbers(s, [m]))
+
+@app.get("/v1/sync")
+def sync(after_id: int = 0, limit: int = 100, user: User = Depends(current_user), s: DB = Depends(db.get_db)):
+    """Incoming messages after after_id. Fetching them marks them as delivered."""
+    rows = s.scalars(select(Message).where(Message.recipient_id == user.id, Message.id > after_id)
+                     .order_by(Message.id).limit(min(limit, 200))).all()
+    for m in rows:
+        if not m.delivered_at:
+            m.delivered_at = now()
+    s.commit()
+    nm = numbers(s, rows)
+    return [msg(m, user.id, nm) for m in rows]
+
+@app.get("/v1/messages")
+def history(with_: str, before_id: int | None = None, limit: int = 50,
+            user: User = Depends(current_user), s: DB = Depends(db.get_db)):
+    other = by_number(s, with_)
+    q = select(Message).where(or_(and_(Message.sender_id == user.id, Message.recipient_id == other.id),
+                                   and_(Message.sender_id == other.id, Message.recipient_id == user.id)))
+    if before_id:
+        q = q.where(Message.id < before_id)
+    rows = list(reversed(s.scalars(q.order_by(Message.id.desc()).limit(min(limit, 200))).all()))
+    nm = numbers(s, rows)
+    return [msg(m, user.id, nm) for m in rows]
+
+class ReadIn(BaseModel):
+    up_to_id: int
+
+@app.post("/v1/chats/{number}/read")
+def mark_read(number: str, body: ReadIn, user: User = Depends(current_user), s: DB = Depends(db.get_db)):
+    other = by_number(s, number)
+    rows = s.scalars(select(Message).where(Message.sender_id == other.id, Message.recipient_id == user.id,
+                                           Message.id <= body.up_to_id, Message.read_at.is_(None))).all()
+    t = now()
+    for m in rows:
+        m.read_at = t
+        m.delivered_at = m.delivered_at or t
+    s.commit()
+    return {"marked": len(rows)}
+
+@app.get("/v1/dialogs")
+def dialogs(user: User = Depends(current_user), s: DB = Depends(db.get_db)):
+    rows = s.scalars(select(Message).where(or_(Message.sender_id == user.id, Message.recipient_id == user.id))
+                     .order_by(Message.id.desc())).all()
+    seen, out = set(), []
+    unread = {}
+    for m in rows:
+        p = m.recipient_id if m.sender_id == user.id else m.sender_id
+        if m.recipient_id == user.id and not m.read_at:
+            unread[p] = unread.get(p, 0) + 1
+        if p not in seen:
+            seen.add(p); out.append((p, m))
+    nm = numbers(s, [m for _, m in out])
+    users = {u.id: u for u in s.scalars(select(User).where(User.id.in_([p for p, _ in out] or [0])))}
+    return [{"peer": pub(users[p]), "last_message": msg(m, user.id, nm), "unread": unread.get(p, 0)} for p, m in out]
+
+@app.get("/health")
+def health():
+    return {"ok": True}
