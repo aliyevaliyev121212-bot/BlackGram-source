@@ -1,4 +1,5 @@
-import hashlib, hmac, secrets
+import hashlib, hmac, secrets, json
+from urllib.parse import parse_qsl
 from datetime import timedelta
 from fastapi import FastAPI, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -33,17 +34,81 @@ class RegisterIn(BaseModel):
 
 def allocate_number(s: DB, region: str) -> str:
     for _ in range(50):
-        n = region + str(secrets.randbelow(900_000_000) + 100_000_000)
+        digits = 10 if region == "+1" else 9
+        n = region + str(secrets.randbelow(9 * (10 ** (digits - 1))) + (10 ** (digits - 1)))
         if not s.scalar(select(User.id).where(User.number == n)):
             return n
     raise HTTPException(503, "No free number, try again")
+
+class MiniAppIn(BaseModel):
+    init_data: str = Field(min_length=1, max_length=8192)
+
+def telegram_webapp_user(init_data: str) -> dict:
+    token = config.BOT_TOKEN()
+    if not token:
+        raise HTTPException(503, "Mini App authentication is unavailable")
+    try:
+        pairs = dict(parse_qsl(init_data, keep_blank_values=True))
+        supplied_hash = pairs.pop("hash")
+        auth_date = int(pairs["auth_date"])
+        user = json.loads(pairs["user"])
+    except (ValueError, KeyError, TypeError):
+        raise HTTPException(401, "Invalid Telegram Mini App data")
+    data_check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+    secret_key = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    expected = hmac.new(secret_key, data_check.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, supplied_hash) or now().timestamp() - auth_date > 86400 or auth_date > now().timestamp() + 60:
+        raise HTTPException(401, "Telegram session expired. Reopen the Mini App.")
+    if not isinstance(user, dict) or not user.get("id"):
+        raise HTTPException(401, "Telegram user is missing")
+    return user
+
+@app.post("/v1/miniapp/bootstrap")
+def miniapp_bootstrap(body: MiniAppIn, s: DB = Depends(db.get_db)):
+    tg = telegram_webapp_user(body.init_data)
+    tg_id = int(tg["id"])
+    existing = s.scalar(select(User).where(User.tg_user_id == tg_id))
+    if existing:
+        return {"number": existing.number, "region": existing.region, "display_name": existing.display_name, "existing": True}
+    raise HTTPException(404, "Choose a region to create your BlackGram number")
+
+class MiniAppRegionIn(MiniAppIn):
+    region: str
+
+@app.post("/v1/miniapp/register")
+def miniapp_register(body: MiniAppRegionIn, s: DB = Depends(db.get_db)):
+    tg = telegram_webapp_user(body.init_data)
+    if body.region not in REGIONS:
+        raise HTTPException(400, "Unsupported region")
+    tg_id = int(tg["id"])
+    existing = s.scalar(select(User).where(User.tg_user_id == tg_id))
+    if existing:
+        return {"number": existing.number, "region": existing.region, "display_name": existing.display_name, "existing": True}
+    limiter.check(f"bot-reg:{tg_id}", 3, 3600)
+    chat_id = tg_id
+    if s.scalar(select(User.id).where(User.tg_chat_id == chat_id)):
+        raise HTTPException(409, "Telegram account is already linked")
+    name = (tg.get("first_name", "") + " " + tg.get("last_name", "")).strip() or "BlackGram user"
+    for _ in range(5):
+        user = User(number=allocate_number(s, body.region), region=body.region,
+                    display_name=name[:64], tg_user_id=tg_id, tg_chat_id=chat_id)
+        s.add(user)
+        try:
+            s.commit()
+            return {"number": user.number, "region": user.region, "display_name": user.display_name, "existing": False}
+        except IntegrityError:
+            s.rollback()
+            existing = s.scalar(select(User).where(User.tg_user_id == tg_id))
+            if existing:
+                return {"number": existing.number, "region": existing.region, "display_name": existing.display_name, "existing": True}
+    raise HTTPException(503, "Try again")
 
 @app.post("/v1/auth/register")
 def register(body: RegisterIn):
     raise HTTPException(403, "Register through the official BlackGram bot")
 
 class RequestCodeIn(BaseModel):
-    number: str = Field(pattern=r"^\+(?:1|222|52)\d{9}$")
+    number: str = Field(pattern=r"^(?:\+1\d{10}|\+(?:222|52)\d{9})$")
 
 @app.post("/v1/auth/request-code")
 def request_code(body: RequestCodeIn, request: Request, s: DB = Depends(db.get_db)):
@@ -222,7 +287,7 @@ def get_user(number: str, user: User = Depends(current_user), s: DB = Depends(db
     return pub(by_number(s, number))
 
 class ContactIn(BaseModel):
-    number: str = Field(pattern=r"^\+(?:1|222|52)\d{9}$")
+    number: str = Field(pattern=r"^(?:\+1\d{10}|\+(?:222|52)\d{9})$")
 
 @app.post("/v1/contacts")
 def add_contact(body: ContactIn, user: User = Depends(current_user), s: DB = Depends(db.get_db)):
