@@ -13,14 +13,46 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+      GIT_LFS_SKIP_SMUDGE: "1"
     steps:
-      - name: Checkout source and submodules
+      # 1. Только исходники, без LFS и сабмодулей: этот шаг не должен зависать
+      - name: Checkout source (no LFS, no submodules)
         uses: actions/checkout@v4
+        timeout-minutes: 10
         with:
-          submodules: recursive
-          lfs: true
           fetch-depth: 1
+          lfs: false
+          submodules: false
+
+      # 2. Сабмодули отдельным шагом: видно, какой именно виснет
+      - name: Init submodules (only if present)
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f .gitmodules ]; then
+            cat .gitmodules
+            git submodule sync --recursive
+            GIT_TRACE=1 git submodule update --init --recursive --depth 1 --jobs 4
+          else
+            echo "No .gitmodules - skipping"
+          fi
+
+      # 3. LFS отдельным шагом и только если реально используется
+      - name: Fetch LFS objects (only if used)
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git lfs ls-files | head -1 | grep -q .; then
+            git lfs ls-files | head -50
+            git lfs pull
+          else
+            echo "No LFS files - skipping"
+          fi
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -31,30 +63,19 @@ jobs:
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Set up Android SDK
+      - name: Install Android SDK components
+        timeout-minutes: 15
         shell: bash
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
-          SDKMANAGER="$(find "$SDK_ROOT" -type f -name sdkmanager -print -quit)"
-          if [ -z "$SDKMANAGER" ]; then
-            SDKMANAGER="$(command -v sdkmanager || true)"
-          fi
-          if [ -z "$SDKMANAGER" ]; then
-            echo "sdkmanager was not found under $SDK_ROOT"
-            find "$SDK_ROOT/cmdline-tools" -maxdepth 4 -type f 2>/dev/null | head -80 || true
-            exit 1
-          fi
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print -quit || true)"
+          [ -n "$SDKMANAGER" ] || SDKMANAGER="$(command -v sdkmanager)"
           set +o pipefail
-          yes | "$SDKMANAGER" --licenses || true
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
           set -o pipefail
-
-      - name: Install Android build components
-        run: |
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
 
       - name: Configure BlackGram identity and API
         env:
@@ -63,32 +84,34 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -n "$API_ID"
-          test -n "$API_HASH"
+          test -n "$API_ID" || { echo "::error::Secret API_ID is empty"; exit 1; }
+          test -n "$API_HASH" || { echo "::error::Secret API_HASH is empty"; exit 1; }
+          echo "::add-mask::$API_ID"
+          echo "::add-mask::$API_HASH"
           python3 - <<'PY'
           import os
           from pathlib import Path
 
           props = Path("gradle.properties")
-          content = props.read_text()
-          content = content.replace("APP_PACKAGE=org.telegram.messenger", "APP_PACKAGE=com.blackgram.messenger")
-          props.write_text(content)
+          c = props.read_text()
+          c = c.replace("APP_PACKAGE=org.telegram.messenger", "APP_PACKAGE=com.blackgram.messenger")
+          props.write_text(c)
 
-          build_vars = Path("TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java")
-          content = build_vars.read_text()
-          content = content.replace("public static int APP_ID = 4;", "public static int APP_ID = " + os.environ["API_ID"] + ";")
-          content = content.replace('public static String APP_HASH = "014b35b6184100b085b0d0572f9b5103";',
-                                    'public static String APP_HASH = "' + os.environ["API_HASH"] + '";')
-          content = content.replace("public static boolean SUPPORTS_PASSKEYS = true;", "public static boolean SUPPORTS_PASSKEYS = false;")
-          content = content.replace("public static boolean SUPPORTS_FPNV = true;", "public static boolean SUPPORTS_FPNV = false;")
-          if "public static int APP_ID = " + os.environ["API_ID"] + ";" not in content:
-              raise SystemExit("Could not configure API_ID")
-          if 'public static String APP_HASH = "' + os.environ["API_HASH"] + '";' not in content:
-              raise SystemExit("Could not configure API_HASH")
-          build_vars.write_text(content)
+          p = Path("TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java")
+          c = p.read_text()
+          api_id, api_hash = os.environ["API_ID"], os.environ["API_HASH"]
+          c = c.replace("public static int APP_ID = 4;", f"public static int APP_ID = {api_id};")
+          c = c.replace('public static String APP_HASH = "014b35b6184100b085b0d0572f9b5103";',
+                        f'public static String APP_HASH = "{api_hash}";')
+          c = c.replace("public static boolean SUPPORTS_PASSKEYS = true;", "public static boolean SUPPORTS_PASSKEYS = false;")
+          c = c.replace("public static boolean SUPPORTS_FPNV = true;", "public static boolean SUPPORTS_FPNV = false;")
+          if f"APP_ID = {api_id};" not in c or f'APP_HASH = "{api_hash}";' not in c:
+              raise SystemExit("Could not configure API_ID/API_HASH (BuildVars.java changed?)")
+          p.write_text(c)
           PY
 
-      - name: Configure Firebase placeholder (push disabled for this test build)
+      - name: Firebase placeholder (push disabled in test build)
+        shell: bash
         run: |
           mkdir -p TMessagesProj_App
           cat > TMessagesProj_App/google-services.json <<'JSON'
@@ -122,15 +145,18 @@ jobs:
         run: |
           free -h
           df -h .
+          nproc
           java -version
+          git submodule status || true
 
-      - name: Build test APK
+      - name: Build test APK (afat debug only)
+        timeout-minutes: 40
         env:
-          GRADLE_OPTS: -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8"
+          GRADLE_OPTS: -Dorg.gradle.jvmargs="-Xmx5g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
         run: |
           set -o pipefail
           chmod +x ./gradlew
-          ./gradlew --no-daemon --parallel --max-workers=4 --console=plain --stacktrace :TMessagesProj_App:assembleAfatDebug
+          ./gradlew --no-daemon --console=plain --stacktrace :TMessagesProj_App:assembleAfatDebug
 
       - name: Upload test APK
         uses: actions/upload-artifact@v4
@@ -139,3 +165,14 @@ jobs:
           path: TMessagesProj_App/build/outputs/apk/afat/debug/*.apk
           if-no-files-found: error
           retention-days: 7
+
+      - name: Upload build reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-reports
+          path: |
+            **/build/reports/**
+            hs_err_pid*.log
+          if-no-files-found: ignore
+          retention-days: 3
