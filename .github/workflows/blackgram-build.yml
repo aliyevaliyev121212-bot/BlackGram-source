@@ -114,7 +114,7 @@ jobs:
       - name: Build test APK
         run: |
           chmod +x ./gradlew
-          ./gradlew --no-daemon --stacktrace :TMessagesProj_App:assembleAfatDebug
+          ./gradlew --no-daemon --console=plain --info --stacktrace :TMessagesProj_App:assembleAfatDebug
 
       - name: Upload test APK
         uses: actions/upload-artifact@v4
