@@ -127,6 +127,43 @@ def bot_auth(x_bot_secret: str):
     if not hmac.compare_digest(x_bot_secret, config.BOT_SECRET()):
         raise HTTPException(403, "Forbidden")
 
+REGIONS = {"+1", "+222", "+52"}
+
+class BotRegisterIn(BaseModel):
+    tg_user_id: int = Field(gt=0)
+    chat_id: int = Field(gt=0)
+    region: str
+    display_name: str = Field(default="BlackGram user", min_length=1, max_length=64)
+
+@app.post("/internal/bot/register")
+def bot_register(body: BotRegisterIn, x_bot_secret: str = Header(""),
+                 s: DB = Depends(db.get_db)):
+    bot_auth(x_bot_secret)
+    if body.region not in REGIONS:
+        raise HTTPException(400, "Unsupported region")
+    limiter.check(f"bot-reg:{body.tg_user_id}", 3, 3600)
+    existing = s.scalar(select(User).where(User.tg_user_id == body.tg_user_id))
+    if existing:
+        if existing.tg_chat_id != body.chat_id:
+            raise HTTPException(409, "Telegram identity already belongs to another chat")
+        return {"number": existing.number, "region": existing.region, "existing": True}
+    if s.scalar(select(User.id).where(User.tg_chat_id == body.chat_id)):
+        raise HTTPException(409, "This Telegram chat already owns an account")
+    for _ in range(5):
+        user = User(number=allocate_number(s, body.region), region=body.region,
+                    display_name=body.display_name.strip(), tg_user_id=body.tg_user_id,
+                    tg_chat_id=body.chat_id)
+        s.add(user)
+        try:
+            s.commit()
+            return {"number": user.number, "region": user.region, "existing": False}
+        except IntegrityError:
+            s.rollback()
+            existing = s.scalar(select(User).where(User.tg_user_id == body.tg_user_id))
+            if existing:
+                return {"number": existing.number, "region": existing.region, "existing": True}
+    raise HTTPException(503, "Try again")
+
 @app.get("/internal/bot/outbox")
 def bot_outbox(x_bot_secret: str = Header(""), s: DB = Depends(db.get_db)):
     """Codes to deliver. Each returned row is leased for 30 s; it comes back if not acknowledged."""
