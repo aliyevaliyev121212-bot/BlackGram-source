@@ -9,7 +9,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - name: Checkout source and submodules
         uses: actions/checkout@v4
@@ -111,10 +111,19 @@ jobs:
           }
           JSON
 
-      - name: Build test APK
+      - name: Show build environment
         run: |
+          free -h
+          df -h .
+          java -version
+
+      - name: Build test APK
+        env:
+          GRADLE_OPTS: -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8"
+        run: |
+          set -o pipefail
           chmod +x ./gradlew
-          ./gradlew --no-daemon --max-workers=2 --console=plain --info --stacktrace :TMessagesProj_App:assembleAfatDebug
+          ./gradlew --no-daemon --no-parallel --max-workers=2 --console=plain --info --stacktrace --profile :TMessagesProj_App:assembleAfatDebug
 
       - name: Upload test APK
         uses: actions/upload-artifact@v4
