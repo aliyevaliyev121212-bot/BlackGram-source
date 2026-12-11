@@ -31,30 +31,16 @@ def ip(request: Request) -> str:
 class RegisterIn(BaseModel):
     display_name: str = Field(min_length=1, max_length=64)
 
-def allocate_number(s: DB) -> str:
+def allocate_number(s: DB, region: str) -> str:
     for _ in range(50):
-        n = str(secrets.randbelow(900_000_000) + 100_000_000)   # 9 digits, random
+        n = region + str(secrets.randbelow(900_000_000) + 100_000_000)
         if not s.scalar(select(User.id).where(User.number == n)):
             return n
     raise HTTPException(503, "No free number, try again")
 
 @app.post("/v1/auth/register")
-def register(body: RegisterIn, request: Request, s: DB = Depends(db.get_db)):
-    limiter.check(f"reg:{ip(request)}", 5, 3600)
-    link_token = secrets.token_urlsafe(24)
-    for _ in range(5):
-        user = User(number=allocate_number(s), display_name=body.display_name.strip(),
-                    link_token_hash=sha(link_token))
-        s.add(user)
-        try:
-            s.commit()
-            break
-        except IntegrityError:   # number taken by a concurrent request: the unique index protects us
-            s.rollback()
-    else:
-        raise HTTPException(503, "Try again")
-    return {"number": user.number,
-            "link_url": f"https://t.me/{config.BOT_USERNAME()}?start={link_token}"}
+def register(body: RegisterIn):
+    raise HTTPException(403, "Register through the official BlackGram bot")
 
 class RequestCodeIn(BaseModel):
     number: str = Field(pattern=r"^\d{9}$")
