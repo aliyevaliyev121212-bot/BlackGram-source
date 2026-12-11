@@ -92,7 +92,7 @@ def test_request_code_rate_limit_and_no_enumeration(c):
     for _ in range(3):
         assert c.post("/v1/auth/request-code", json={"number": n}).status_code == 200
     assert c.post("/v1/auth/request-code", json={"number": n}).status_code == 429
-    r = c.post("/v1/auth/request-code", json={"number": "123456789"})   # unknown number looks the same
+    r = c.post("/v1/auth/request-code", json={"number": "+1999999999"})   # unknown number looks the same
     assert r.status_code == 200 and "challenge_id" in r.json()
 
 def test_chat_flow_statuses(c):
